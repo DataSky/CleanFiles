@@ -98,8 +98,16 @@ class DiskScanner:
         'recycle': ['$Recycle.Bin'],
     }
     
-    def __init__(self, root_path: str = "C:\\"):
-        self.root_path = Path(root_path)
+    def __init__(self, root_paths: List[str] = None):
+        """
+        初始化扫描器
+        
+        Args:
+            root_paths: 要扫描的根路径列表，如果为None则默认扫描C盘
+        """
+        if root_paths is None:
+            root_paths = ["C:\\"]
+        self.root_paths = [Path(p) for p in root_paths]
         self.scan_results: List[FileInfo] = []
         self.directory_tree: Optional[DirectoryInfo] = None
         self.errors: List[str] = []
@@ -115,6 +123,7 @@ class DiskScanner:
         self._lock = threading.Lock()
         self._progress_callback: Optional[Callable] = None
         self._stop_flag = False
+        self._current_disk: str = ""  # 当前正在扫描的盘符
         
     def set_progress_callback(self, callback: Callable):
         """设置进度回调函数"""
@@ -190,7 +199,14 @@ class DiskScanner:
             return
             
         if path is None:
-            path = self.root_path
+            # 如果path为None，遍历所有根路径
+            for root_path in self.root_paths:
+                if self._stop_flag:
+                    return
+                self._current_disk = root_path.drive if root_path.drive else str(root_path)[:2]
+                self._report_progress(f"开始扫描 {self._current_disk} 盘...", None)
+                yield from self.scan_directory(root_path, 0, max_depth)
+            return
             
         if max_depth is not None and depth > max_depth:
             return
@@ -258,7 +274,8 @@ class DiskScanner:
             'errors': 0
         }
         
-        self._report_progress("开始快速扫描...", 0)
+        disks_str = ", ".join([str(p)[:2] for p in self.root_paths])
+        self._report_progress(f"开始快速扫描 {disks_str} 盘...", 0)
         start_time = time.time()
         
         for file_info in self.scan_directory(max_depth=max_depth):
@@ -266,9 +283,10 @@ class DiskScanner:
             
             # 每1000个文件报告一次进度
             if len(self.scan_results) % 1000 == 0:
+                disk_info = f" [{self._current_disk}]" if self._current_disk else ""
                 self._report_progress(
                     f"已扫描 {self.stats['scanned_files']} 文件, "
-                    f"{self.stats['scanned_dirs']} 目录...",
+                    f"{self.stats['scanned_dirs']} 目录{disk_info}...",
                     None
                 )
         
@@ -299,7 +317,8 @@ class DiskScanner:
             'errors': 0
         }
         
-        self._report_progress("开始完整扫描...", 0)
+        disks_str = ", ".join([str(p)[:2] for p in self.root_paths])
+        self._report_progress(f"开始完整扫描 {disks_str} 盘...", 0)
         start_time = time.time()
         
         for file_info in self.scan_directory():
@@ -307,10 +326,11 @@ class DiskScanner:
             
             # 每5000个文件报告一次进度
             if len(self.scan_results) % 5000 == 0:
+                disk_info = f" [{self._current_disk}]" if self._current_disk else ""
                 self._report_progress(
                     f"已扫描 {self.stats['scanned_files']} 文件, "
                     f"{self.stats['scanned_dirs']} 目录, "
-                    f"总大小: {self._format_size(self.stats['total_size'])}",
+                    f"总大小: {self._format_size(self.stats['total_size'])}{disk_info}",
                     None
                 )
         
@@ -392,6 +412,22 @@ class DiskScanner:
         )
     
     @staticmethod
+    def get_available_drives() -> List[str]:
+        """获取所有可用的磁盘驱动器"""
+        import string
+        drives = []
+        for letter in string.ascii_uppercase:
+            drive = f"{letter}:\\"
+            if os.path.exists(drive):
+                try:
+                    # 检查是否可以访问
+                    os.listdir(drive)
+                    drives.append(drive)
+                except:
+                    pass
+        return drives
+    
+    @staticmethod
     def _format_size(size: int) -> str:
         """格式化文件大小"""
         for unit in ['B', 'KB', 'MB', 'GB', 'TB']:
@@ -403,7 +439,7 @@ class DiskScanner:
 
 if __name__ == "__main__":
     # 测试扫描
-    scanner = DiskScanner("C:\\")
+    scanner = DiskScanner(["C:\\"])
     
     def progress_callback(msg, progress):
         print(f"[{progress if progress else '...'}] {msg}")

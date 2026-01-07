@@ -249,6 +249,34 @@
             cursor: not-allowed;
         }
         
+        .btn-sm {
+            padding: 0.5rem 1rem;
+            font-size: 0.9rem;
+        }
+        
+        /* 盘符选择器 */
+        .drive-selector {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            padding: 1.5rem;
+        }
+        
+        .drive-selector label {
+            transition: all 0.2s;
+        }
+        
+        .drive-selector label:hover {
+            background: var(--bg-secondary);
+            border-color: var(--accent-cyan);
+        }
+        
+        .drive-selector input[type="checkbox"] {
+            width: 18px;
+            height: 18px;
+            cursor: pointer;
+        }
+        
         /* 进度条 */
         .progress-section {
             background: var(--bg-card);
@@ -671,6 +699,22 @@
             </div>
         </div>
         
+        <!-- 盘符选择 -->
+        <div class="drive-selector" id="driveSelector" style="margin-bottom: 1.5rem;">
+            <div style="display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;">
+                <span style="color: var(--text-secondary); font-weight: 500;">选择扫描盘符:</span>
+                <div id="driveCheckboxes" style="display: flex; gap: 1rem; flex-wrap: wrap;">
+                    <!-- 动态加载 -->
+                </div>
+                <button class="btn btn-sm" onclick="selectAllDrives()" style="padding: 0.5rem 1rem; font-size: 0.9rem;">
+                    全选
+                </button>
+                <button class="btn btn-sm" onclick="deselectAllDrives()" style="padding: 0.5rem 1rem; font-size: 0.9rem;">
+                    全不选
+                </button>
+            </div>
+        </div>
+        
         <!-- 控制面板 -->
         <div class="control-panel">
             <button class="btn btn-primary" id="btnQuickScan" onclick="startScan('quick')">
@@ -840,8 +884,13 @@
         let isExecuting = false;
         let currentTab = 'items';
         
+        // 状态
+        let availableDrives = [];
+        let selectedDrives = ['C:\\'];
+        
         // 初始化
         document.addEventListener('DOMContentLoaded', () => {
+            loadAvailableDrives();
             loadDiskInfo();
             loadCategories();
             loadRiskLevels();
@@ -852,8 +901,9 @@
             isScanning = true;
             updateButtons();
             document.getElementById('progressSection').classList.add('active');
+            const drivesText = data.drives ? ` (${data.drives.join(', ')})` : '';
             document.getElementById('progressTitle').textContent = 
-                data.type === 'quick' ? '快速扫描中...' : '完整扫描中...';
+                (data.type === 'quick' ? '快速扫描中' : '完整扫描中') + drivesText + '...';
         });
         
         socket.on('scan_progress', (data) => {
@@ -932,10 +982,65 @@
             showToast(`执行错误: ${data.error}`, 'error');
         });
         
-        // 加载磁盘信息
+        // 加载可用盘符
+        async function loadAvailableDrives() {
+            try {
+                const res = await fetch('/api/available-drives');
+                const data = await res.json();
+                
+                if (data.success) {
+                    availableDrives = data.data;
+                    renderDriveCheckboxes();
+                }
+            } catch (e) {
+                console.error('加载盘符列表失败:', e);
+            }
+        }
+        
+        // 渲染盘符复选框
+        function renderDriveCheckboxes() {
+            const container = document.getElementById('driveCheckboxes');
+            container.innerHTML = availableDrives.map(drive => `
+                <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; padding: 0.5rem 1rem; background: var(--bg-tertiary); border-radius: 8px; border: 1px solid var(--border-color);">
+                    <input type="checkbox" value="${drive.drive}" 
+                           ${selectedDrives.includes(drive.drive) ? 'checked' : ''}
+                           onchange="updateSelectedDrives()"
+                           style="cursor: pointer;">
+                    <span style="font-weight: 500;">${drive.label}</span>
+                    <span style="color: var(--text-secondary); font-size: 0.85rem;">
+                        (${drive.free_formatted} 可用 / ${drive.percent}% 已用)
+                    </span>
+                </label>
+            `).join('');
+        }
+        
+        // 全选盘符
+        function selectAllDrives() {
+            selectedDrives = availableDrives.map(d => d.drive);
+            renderDriveCheckboxes();
+            loadDiskInfo();
+        }
+        
+        // 全不选盘符
+        function deselectAllDrives() {
+            selectedDrives = [];
+            renderDriveCheckboxes();
+            // 自动选择C盘
+            setTimeout(() => {
+                const cDrive = availableDrives.find(d => d.drive === 'C:\\');
+                if (cDrive) {
+                    selectedDrives = ['C:\\'];
+                    renderDriveCheckboxes();
+                    loadDiskInfo();
+                }
+            }, 100);
+        }
+        
+        // 加载磁盘信息（显示第一个选中的盘）
         async function loadDiskInfo() {
             try {
-                const res = await fetch('/api/disk-info');
+                const drive = selectedDrives.length > 0 ? selectedDrives[0] : 'C:\\';
+                const res = await fetch(`/api/disk-info?drive=${encodeURIComponent(drive)}`);
                 const data = await res.json();
                 
                 if (data.success) {
@@ -955,6 +1060,27 @@
                 }
             } catch (e) {
                 console.error('加载磁盘信息失败:', e);
+            }
+        }
+        
+        // 更新选中的盘符时刷新磁盘信息
+        function updateSelectedDrives() {
+            const checkboxes = document.querySelectorAll('#driveCheckboxes input[type="checkbox"]');
+            selectedDrives = Array.from(checkboxes)
+                .filter(cb => cb.checked)
+                .map(cb => cb.value);
+            
+            if (selectedDrives.length === 0) {
+                showToast('请至少选择一个盘符', 'error');
+                // 如果全部取消，默认选择C盘
+                const cDrive = availableDrives.find(d => d.drive === 'C:\\');
+                if (cDrive) {
+                    selectedDrives = ['C:\\'];
+                    renderDriveCheckboxes();
+                }
+            } else {
+                // 更新磁盘信息显示
+                loadDiskInfo();
             }
         }
         
@@ -1000,16 +1126,26 @@
         
         // 开始扫描
         async function startScan(type) {
+            if (selectedDrives.length === 0) {
+                showToast('请至少选择一个盘符', 'error');
+                return;
+            }
+            
             try {
                 const res = await fetch('/api/start-scan', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({type})
+                    body: JSON.stringify({
+                        type: type,
+                        drives: selectedDrives
+                    })
                 });
                 const data = await res.json();
                 
                 if (!data.success) {
                     showToast(data.error, 'error');
+                } else {
+                    showToast(data.message || '扫描已开始', 'info');
                 }
             } catch (e) {
                 showToast('启动扫描失败', 'error');

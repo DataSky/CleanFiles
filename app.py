@@ -46,15 +46,60 @@ def index():
     return render_template('index.html')
 
 
+@app.route('/api/available-drives')
+def get_available_drives():
+    """获取所有可用的磁盘驱动器"""
+    try:
+        drives = DiskScanner.get_available_drives()
+        drives_info = []
+        
+        import psutil
+        for drive in drives:
+            try:
+                disk = psutil.disk_usage(drive)
+                drives_info.append({
+                    'drive': drive,
+                    'label': drive[:2],
+                    'total': disk.total,
+                    'used': disk.used,
+                    'free': disk.free,
+                    'percent': disk.percent,
+                    'total_formatted': format_size(disk.total),
+                    'used_formatted': format_size(disk.used),
+                    'free_formatted': format_size(disk.free)
+                })
+            except:
+                drives_info.append({
+                    'drive': drive,
+                    'label': drive[:2],
+                    'total': 0,
+                    'used': 0,
+                    'free': 0,
+                    'percent': 0,
+                    'total_formatted': 'N/A',
+                    'used_formatted': 'N/A',
+                    'free_formatted': 'N/A'
+                })
+        
+        return jsonify({
+            'success': True,
+            'data': drives_info
+        })
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)})
+
+
 @app.route('/api/disk-info')
 def get_disk_info():
-    """获取磁盘信息"""
+    """获取指定磁盘信息（兼容旧版本，默认C盘）"""
     try:
         import psutil
-        disk = psutil.disk_usage('C:\\')
+        drive = request.args.get('drive', 'C:\\')
+        disk = psutil.disk_usage(drive)
         return jsonify({
             'success': True,
             'data': {
+                'drive': drive,
                 'total': disk.total,
                 'used': disk.used,
                 'free': disk.free,
@@ -77,21 +122,29 @@ def start_scan():
     data = request.json or {}
     scan_type = data.get('type', 'quick')  # quick or full
     max_depth = data.get('max_depth', 4)
+    drives = data.get('drives', ['C:\\'])  # 要扫描的盘符列表
+    
+    # 验证盘符
+    available_drives = DiskScanner.get_available_drives()
+    valid_drives = [d for d in drives if d in available_drives]
+    
+    if not valid_drives:
+        return jsonify({'success': False, 'error': '没有有效的盘符可扫描'})
     
     # 在后台线程中执行扫描
     thread = threading.Thread(
         target=run_scan,
-        args=(scan_type, max_depth)
+        args=(scan_type, max_depth, valid_drives)
     )
     thread.start()
     
-    return jsonify({'success': True, 'message': '扫描已开始'})
+    return jsonify({'success': True, 'message': f'扫描已开始: {", ".join([d[:2] for d in valid_drives])}'})
 
 
-def run_scan(scan_type: str, max_depth: int):
+def run_scan(scan_type: str, max_depth: int, drives: List[str]):
     """执行扫描"""
     state['is_scanning'] = True
-    state['scanner'] = DiskScanner("C:\\")
+    state['scanner'] = DiskScanner(drives)
     
     def progress_callback(message, progress):
         socketio.emit('scan_progress', {
@@ -102,7 +155,10 @@ def run_scan(scan_type: str, max_depth: int):
     state['scanner'].set_progress_callback(progress_callback)
     
     try:
-        socketio.emit('scan_started', {'type': scan_type})
+        socketio.emit('scan_started', {
+            'type': scan_type,
+            'drives': [d[:2] for d in drives]
+        })
         
         if scan_type == 'quick':
             result = state['scanner'].quick_scan(max_depth=max_depth)
@@ -124,7 +180,8 @@ def run_scan(scan_type: str, max_depth: int):
             'stats': result['stats'],
             'elapsed_time': result['elapsed_time'],
             'summary': state['analyzer'].get_summary(),
-            'policy_summary': state['policy'].get_summary()
+            'policy_summary': state['policy'].get_summary(),
+            'drives': [d[:2] for d in drives]
         })
         
     except Exception as e:

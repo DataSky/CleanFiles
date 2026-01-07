@@ -56,16 +56,42 @@ def run_cli_interface():
         border_style="cyan"
     ))
     
-    # 获取磁盘信息
-    try:
-        import psutil
-        disk = psutil.disk_usage('C:\\')
-        console.print(f"\n[bold]C盘信息:[/bold]")
-        console.print(f"  总容量: {format_size(disk.total)}")
-        console.print(f"  已使用: {format_size(disk.used)} ({disk.percent}%)")
-        console.print(f"  可用: [green]{format_size(disk.free)}[/green]")
-    except:
-        pass
+    # 获取可用盘符
+    available_drives = DiskScanner.get_available_drives()
+    console.print(f"\n[bold]可用磁盘驱动器:[/bold]")
+    
+    import psutil
+    drives_info = []
+    for drive in available_drives:
+        try:
+            disk = psutil.disk_usage(drive)
+            drives_info.append({
+                'drive': drive,
+                'total': disk.total,
+                'used': disk.used,
+                'free': disk.free,
+                'percent': disk.percent
+            })
+            console.print(f"  {drive[:2]}: 总容量 {format_size(disk.total)}, "
+                         f"已用 {disk.percent}%, 可用 [green]{format_size(disk.free)}[/green]")
+        except:
+            console.print(f"  {drive[:2]}: [red]无法访问[/red]")
+    
+    # 选择要扫描的盘符
+    console.print("\n[bold]选择要扫描的盘符 (多个用逗号分隔，如: C,D,E):[/bold]")
+    drives_input = Prompt.ask("盘符", default="C")
+    selected_drives = []
+    for d in drives_input.split(','):
+        d = d.strip().upper()
+        drive_path = f"{d}:\\"
+        if drive_path in available_drives:
+            selected_drives.append(drive_path)
+        else:
+            console.print(f"[yellow]警告: {d} 盘不可用，已跳过[/yellow]")
+    
+    if not selected_drives:
+        console.print("[red]错误: 没有有效的盘符可扫描[/red]")
+        return
     
     # 选择扫描方式
     console.print("\n[bold]选择扫描方式:[/bold]")
@@ -75,7 +101,7 @@ def run_cli_interface():
     choice = Prompt.ask("请选择", choices=["1", "2"], default="1")
     
     # 开始扫描
-    scanner = DiskScanner("C:\\")
+    scanner = DiskScanner(selected_drives)
     
     with Progress(
         SpinnerColumn(),
@@ -200,9 +226,22 @@ def run_quick_scan():
     from governance.policy import GovernancePolicy
     from reports.generator import ReportGenerator
     
+    # 获取可用盘符
+    available_drives = DiskScanner.get_available_drives()
+    print(f"\n可用磁盘: {', '.join([d[:2] for d in available_drives])}")
+    
+    # 默认扫描C盘，如果有其他盘也可以扫描
+    selected_drives = ['C:\\']
+    if 'D:\\' in available_drives:
+        selected_drives.append('D:\\')
+    if 'E:\\' in available_drives:
+        selected_drives.append('E:\\')
+    
+    print(f"扫描盘符: {', '.join([d[:2] for d in selected_drives])}")
+    
     # 扫描
     print("\n[1/4] 扫描磁盘...")
-    scanner = DiskScanner("C:\\")
+    scanner = DiskScanner(selected_drives)
     
     def progress(msg, pct):
         print(f"  {msg}")
